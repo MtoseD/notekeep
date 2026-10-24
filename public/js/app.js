@@ -7,7 +7,7 @@
 
 'use strict';
 
-const BUILD_ID = '2026-10-11.1';
+const BUILD_ID = '2026-10-24.1';
 console.log('NoteKeep build', BUILD_ID);
 
 // Upper bound on checklist rows drawn into a card preview. Keep this at or
@@ -903,10 +903,14 @@ document.getElementById('composerChecklistBtn').addEventListener('click', () => 
     // Toggle back to a plain text note, carrying item text over as lines.
     draft.type = 'text';
     composerBody.value = draft.items.map((i) => i.text).filter((t) => t.trim()).join('\n');
-    composerBody.style.height = 'auto';
-    composerBody.style.height = composerBody.scrollHeight + 'px';
     composerChecklist.classList.add('hidden');
+    // Reveal before measuring. This used to size the field while it was still
+    // display:none, where scrollHeight is 0, so it was committed at height:0px
+    // and came back invisible — text present in .value but no line of text and
+    // nothing to tap. autoGrowRow refuses to commit a zero measurement, so it
+    // cannot happen this way again.
     composerBody.classList.remove('hidden');
+    autoGrowRow(composerBody);
     draft.items = [];
     return;
   }
@@ -1075,6 +1079,44 @@ function autoGrowEditorBody() {
   editorBody.style.height = editorBody.scrollHeight + 'px';
 }
 editorBody.addEventListener('input', autoGrowEditorBody);
+
+// How much of the window the on-screen keyboard is covering, published as --kb
+// for the stylesheet to use. The editor pads its bottom by it so the last lines
+// can scroll clear, and the action bar floats above it.
+//
+// Sizing the OVERLAY from visualViewport was tried before and reverted, because
+// a transient value during the keyboard animation stuck and collapsed the whole
+// overlay to a couple of hundred pixels. The lesson was not "never use
+// visualViewport", it was "never let it decide something that fails badly".
+// Padding fails benignly: a wrong value is some empty space you can scroll past,
+// not an unusable app. The clamp below also ignores anything that is not
+// keyboard-shaped, and only resize is listened to — the scroll event was the
+// one producing nonsense.
+function updateKeyboardInset() {
+  const vv = window.visualViewport;
+  let inset = 0;
+  if (vv) {
+    const raw = window.innerHeight - vv.height - vv.offsetTop;
+    if (raw > 80 && raw < window.innerHeight * 0.7) inset = Math.round(raw);
+  }
+  document.documentElement.style.setProperty('--kb', inset + 'px');
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', updateKeyboardInset);
+}
+updateKeyboardInset();
+
+// Whatever gains focus inside the note should be visible, not under the
+// keyboard. The browser does some of this itself and is unreliable about how
+// much, so ask explicitly once the inset has been published.
+editorOverlay.addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (!el || (el.tagName !== 'TEXTAREA' && el.tagName !== 'INPUT')) return;
+  setTimeout(() => {
+    updateKeyboardInset();
+    el.scrollIntoView({ block: 'nearest' });
+  }, 250);   // after the keyboard has finished animating in
+});
 
 // Sizing the overlay from visualViewport was tried and removed. It reports
 // transient values while the iOS keyboard animates, and one of those would

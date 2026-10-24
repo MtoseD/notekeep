@@ -13,7 +13,7 @@
      stylesheet and script from different deploys — a mismatch has three
      times now presented as a mystery bug (unstyled controls, a light
      theme, "everything is broken") rather than as what it is. */
-  --build:"2026-10-11.1";
+  --build:"2026-10-24.1";
   --bg:#F2EFE9;
   --surface:#FFFFFF;
   --surface-2:#EDEAE3;
@@ -417,7 +417,14 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
   width:min(600px, 94vw); max-height:calc(100% - 5vh);
   overflow-y:auto; overscroll-behavior:contain;
   background:var(--surface); border-radius:var(--radius); box-shadow:var(--shadow-lift);
-  padding:0 20px; display:flex; flex-direction:column;
+  /* --kb is how much of the window the on-screen keyboard covers (see
+     updateKeyboardInset in app.js). Padding by it lets the last lines of a long
+     note scroll clear of the keyboard instead of being typed underneath it.
+     It is 0px whenever no keyboard is up, so it costs nothing the rest of the
+     time — and a wrong value is only empty space you can scroll past, which is
+     why the inset drives padding rather than the overlay's height. */
+  padding:0 20px var(--kb, 0px);
+  display:flex; flex-direction:column;
 }
 /* Nothing in the editor may be compressed by the flex column. This has a
    definite height, so children shrink to fit by default — and a squashed child
@@ -511,7 +518,8 @@ html.editor-open, body.editor-open{ overflow:hidden; }
 .editor-label-chip button svg{ width:12px; height:12px; }
 
 .editor-footer{
-  position:sticky; bottom:0; z-index:2;
+  /* Rides above the keyboard rather than sitting behind it. */
+  position:sticky; bottom:var(--kb, 0px); z-index:2;
   display:flex; align-items:center; justify-content:space-between;
   background:inherit;
   border-top:1px solid var(--border); margin-top:14px; padding:4px 0 10px;
@@ -586,7 +594,7 @@ html[data-theme="dark"] .toast{ background:var(--surface-2); color:var(--text); 
   .editor{
     margin:0; width:100%; border-radius:0;
     max-height:100%; height:100%;
-    padding:0 16px;
+    padding:0 16px var(--kb, 0px);   /* keep the keyboard inset, see above */
   }
   .editor-title{ padding-top:calc(18px + env(safe-area-inset-top)); }
   .editor-footer{ padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
