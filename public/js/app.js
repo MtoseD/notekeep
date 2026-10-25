@@ -7,7 +7,7 @@
 
 'use strict';
 
-const BUILD_ID = '2026-10-24.1';
+const BUILD_ID = '2026-10-25.1';
 console.log('NoteKeep build', BUILD_ID);
 
 // Upper bound on checklist rows drawn into a card preview. Keep this at or
@@ -1106,16 +1106,32 @@ if (window.visualViewport) {
 }
 updateKeyboardInset();
 
-// Whatever gains focus inside the note should be visible, not under the
-// keyboard. The browser does some of this itself and is unreliable about how
-// much, so ask explicitly once the inset has been published.
+// scrollIntoView is no use here: it reckons against the scrollport, which still
+// extends behind the keyboard, so it considers a field "visible" while you
+// cannot see a word of it. Work out where the readable area actually ends —
+// above the keyboard and above the action bar — and scroll by the shortfall.
+function keepFieldVisible(el) {
+  if (!el || editorOverlay.classList.contains('hidden')) return;
+  const kb = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--kb'), 10) || 0;
+  const footer = editor.querySelector('.editor-footer');
+  const safeBottom = editor.getBoundingClientRect().bottom - kb
+    - (footer ? footer.offsetHeight : 0) - 10;
+  const overshoot = el.getBoundingClientRect().bottom - safeBottom;
+  if (overshoot > 0) editor.scrollTop += overshoot;
+}
+
 editorOverlay.addEventListener('focusin', (e) => {
   const el = e.target;
   if (!el || (el.tagName !== 'TEXTAREA' && el.tagName !== 'INPUT')) return;
-  setTimeout(() => {
-    updateKeyboardInset();
-    el.scrollIntoView({ block: 'nearest' });
-  }, 250);   // after the keyboard has finished animating in
+  setTimeout(() => { updateKeyboardInset(); keepFieldVisible(el); }, 250);
+});
+
+// Also while typing: a growing field pushes its own last line down behind the
+// keyboard, and nothing refocuses to trigger the handler above.
+editorOverlay.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el || (el.tagName !== 'TEXTAREA' && el.tagName !== 'INPUT')) return;
+  keepFieldVisible(el);
 });
 
 // Sizing the overlay from visualViewport was tried and removed. It reports
