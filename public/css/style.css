@@ -13,7 +13,7 @@
      stylesheet and script from different deploys — a mismatch has three
      times now presented as a mystery bug (unstyled controls, a light
      theme, "everything is broken") rather than as what it is. */
-  --build:"2026-12-07.1";
+  --build:"2026-12-07.2";
   --bg:#F2EFE9;
   --surface:#FFFFFF;
   --surface-2:#EDEAE3;
@@ -244,7 +244,7 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
 }
 .composer-title{ font-weight:600; font-size:16px; margin-bottom:6px; }
 .composer-body{ line-height:1.5; }
-.composer-checklist{ margin-top:6px; }
+.composer-checklist{ display:flex; flex-direction:column; gap:2px; margin-top:6px; }
 .composer-actions{ display:flex; align-items:center; justify-content:space-between; margin-top:8px; }
 .composer-actions-left{ display:flex; gap:2px; }
 
@@ -369,17 +369,27 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
 }
 .note-checklist li.checked .chk::after{ width:3.5px; height:7px; margin-bottom:2px; }
 .editor-checklist-row.checked .chk-toggle::after{ width:4.5px; height:9px; margin-bottom:2px; }
-.note-checklist li.checked span{ text-decoration:line-through; color:var(--text-dim); }
-.note-checklist-more{ font-size:13px; color:var(--text-dim); padding:3px 0; flex:none; }
+.note-checklist li.checked span{ text-decoration:line-through; }
+.note-checklist-more{ font-size:13px; padding:3px 0; flex:none; }
 
 .note-labels{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; flex:none; }
 .note-label-chip{
-  font-size:11px; padding:3px 9px; border-radius:100px; background:var(--surface-2); color:var(--text-dim);
+  font-size:11px; padding:3px 9px; border-radius:100px; background:var(--surface-2);
+  /* --text-dim is picked against the page ground, not against the eleven note
+     colours, and fell under 4.5:1 on most of them. Deriving the muting from
+     --text with opacity keeps a fixed ratio whatever the card is tinted. */
+  color:var(--text); opacity:.75;
 }
+.note-checklist-more, .note-card .note-checklist li.checked span{ color:var(--text); opacity:.6; }
 
 .note-footer{ display:flex; align-items:center; opacity:0; transition:opacity .12s; margin-top:auto; padding-top:6px; height:32px; flex:none; }
 .note-card:hover .note-footer{ opacity:1; }
 .note-footer .icon-btn{ width:32px; height:32px; }
+/* The trash footer is the only way to restore or permanently delete on a phone,
+   and its two buttons were 32px and touching each other. */
+.note-card.in-trash .note-footer{ gap:8px; height:auto; padding-top:8px; }
+.note-card.in-trash .note-footer .icon-btn{ width:44px; height:44px; }
+.note-card.in-trash .note-footer .icon-btn svg{ width:19px; height:19px; }
 .note-footer svg{ width:16px; height:16px; }
 
 .diag-panel{
@@ -454,7 +464,8 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
    same fault; the answer is the same. */
 .editor > *{ flex:none; }
 /* Belt and braces with lockBackgroundScroll(): nothing behind the editor moves. */
-html.editor-open, body.editor-open{ overflow:hidden; }
+html.editor-open, body.editor-open,
+html.drawer-open, body.drawer-open{ overflow:hidden; }
 /* Title and action bar stay put while the note scrolls between them. The
    editor's vertical padding lives on these two instead, so content scrolls
    under them rather than through a padding gap, and background:inherit picks
@@ -509,8 +520,18 @@ html.editor-open, body.editor-open{ overflow:hidden; }
 .editor-checklist-row .row-drag,
 .editor-checklist-row .row-remove{ margin-top:5px; }
 .editor-checklist-row .row-drag{ cursor:grab; color:var(--text-dim); flex:none; width:16px; height:16px; }
-.editor-checklist-row .row-remove{ opacity:0; width:26px; height:26px; border-radius:50%; border:none; background:transparent; color:var(--text-dim); cursor:pointer; flex:none; display:flex; align-items:center; justify-content:center; }
+.editor-checklist-row .row-remove{
+  opacity:0; width:34px; height:34px; border-radius:50%; border:none; background:transparent;
+  color:var(--text-dim); cursor:pointer; flex:none; display:flex; align-items:center; justify-content:center;
+  margin-right:-8px;   /* grows the target without widening the row */
+}
 .editor-checklist-row:hover .row-remove{ opacity:1; }
+/* No hover on a phone, so it has to be permanently visible there — otherwise
+   removing a line is simply unavailable. It is also the one control sitting at
+   the thumb edge of the row, so it must be a real target, not a 26px dot. */
+@media (pointer: coarse), (max-width: 880px){
+  .editor-checklist-row .row-remove{ opacity:.55; }
+}
 .editor-checklist-row .row-remove svg{ width:14px; height:14px; }
 /* Divider between what is left to do and what is done. Chevron points right
    when collapsed and down when open, the way a disclosure control should. */
@@ -550,6 +571,15 @@ html.editor-open, body.editor-open{ overflow:hidden; }
   border-top:1px solid var(--border); margin-top:14px; padding:4px 0 10px;
 }
 .editor-actions-left{ display:flex; min-width:0; }
+/* A note in the trash is readable but not editable, so the controls that would
+   change it are not offered. Restore and Delete forever live on the card. */
+.editor.readonly .editor-actions-left,
+.editor.readonly .add-item-btn{ display:none; }
+.editor.readonly .editor-footer{ justify-content:space-between; }
+.editor.readonly .editor-footer::before{
+  content:'In trash — read only';
+  color:var(--text-dim); font-size:13px;
+}
 /* Seven 40px buttons plus Close comes to ~372px of content on a 375px phone,
    so Close was being pushed off the edge. Let the icon row shrink and tighten
    the buttons where space is scarce, rather than losing the way out of a note. */
@@ -596,10 +626,25 @@ html.editor-open, body.editor-open{ overflow:hidden; }
 /* ---------- Toast ---------- */
 .toast{
   position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
-  background:var(--text); color:var(--bg); padding:12px 18px; border-radius:8px;
+  background:var(--text); color:var(--bg); padding:10px 10px 10px 18px; border-radius:8px;
   font-size:14px; z-index:300; box-shadow:var(--shadow-lift);
+  display:flex; align-items:center; gap:6px;
+  max-width:min(460px, calc(100vw - 32px));
 }
+/* The Undo gets a real tap target rather than a word crammed into the toast. */
+.toast-action{
+  flex:none; border:none; background:transparent; cursor:pointer;
+  color:var(--accent-2); font-family:inherit; font-size:14px; font-weight:700;
+  padding:8px 12px; border-radius:6px; min-height:40px;
+}
+.toast-action:hover{ background:rgba(255,255,255,.12); }
+.toast span{ min-width:0; }
 html[data-theme="dark"] .toast{ background:var(--surface-2); color:var(--text); }
+html[data-theme="dark"] .toast-action:hover{ background:rgba(255,255,255,.08); }
+
+.trash-hint{
+  margin:-8px 0 20px; color:var(--text-dim); font-size:13px; line-height:1.5;
+}
 
 /* ---------- Responsive: mobile sidebar becomes a drawer ---------- */
 @media (max-width:880px){

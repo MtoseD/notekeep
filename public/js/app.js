@@ -7,7 +7,7 @@
 
 'use strict';
 
-const BUILD_ID = '2026-12-07.1';
+const BUILD_ID = '2026-12-07.2';
 console.log('NoteKeep build', BUILD_ID);
 
 // Upper bound on checklist rows drawn into a card preview. Keep this at or
@@ -62,6 +62,10 @@ let SERVER_VERSION = null;
 // reported "sync deleted everything / went back to the server version".
 let DIRTY = false;
 async function setDirty(v) {
+  // Only persist a CHANGE. Every keystroke calls saveLocal, which called this
+  // with true while it was already true — a second IndexedDB write per
+  // character, on top of the dataset write, for a value that had not moved.
+  if (DIRTY === v) return;
   DIRTY = v;
   try { await NKDB.set('dirty', v); } catch (e) { console.warn('Dirty flag write failed:', e); }
 }
@@ -90,10 +94,14 @@ async function apiFetch(url, opts = {}) {
   } finally {
     clearTimeout(timer);
   }
-  if (res.status === 401) {
-    TOKEN = window.prompt('This NoteKeep server requires an access token:') || '';
+  if (res.status === 401 && !opts._retried) {
+    const entered = window.prompt('This NoteKeep server requires an access token:');
+    // Cancelling returns null. Retrying with an empty token just earns another
+    // 401 and another prompt, forever, with no way out of the dialog.
+    if (entered === null || !entered.trim()) throw new Error('access token required');
+    TOKEN = entered.trim();
     localStorage.setItem('nk_token', TOKEN);
-    return apiFetch(url, opts);
+    return apiFetch(url, Object.assign({}, opts, { _retried: true }));
   }
   return res;
 }
@@ -365,10 +373,39 @@ function deleteForever(id) {
   render();
 }
 
-function trashNote(id) { updateNote(id, { trashed: true, trashedAt: Date.now(), pinned: false }); render(); }
-function restoreNote(id) { updateNote(id, { trashed: false, trashedAt: null }); render(); }
-function archiveNote(id) { updateNote(id, { archived: true, pinned: false }); render(); }
-function unarchiveNote(id) { updateNote(id, { archived: false }); render(); }
+// Each of these makes a note vanish from the view you are looking at, so each
+// says so and offers the way back. The pinned flag is captured before it is
+// cleared, otherwise undo would silently unpin.
+function trashNote(id) {
+  const n = getNote(id);
+  const wasPinned = !!(n && n.pinned);
+  updateNote(id, { trashed: true, trashedAt: Date.now(), pinned: false });
+  render();
+  showToast('Note moved to trash', 'Undo', () => {
+    updateNote(id, { trashed: false, trashedAt: null, pinned: wasPinned });
+    render();
+  });
+}
+function restoreNote(id) {
+  updateNote(id, { trashed: false, trashedAt: null });
+  render();
+  showToast('Note restored');
+}
+function archiveNote(id) {
+  const n = getNote(id);
+  const wasPinned = !!(n && n.pinned);
+  updateNote(id, { archived: true, pinned: false });
+  render();
+  showToast('Note archived', 'Undo', () => {
+    updateNote(id, { archived: false, pinned: wasPinned });
+    render();
+  });
+}
+function unarchiveNote(id) {
+  updateNote(id, { archived: false });
+  render();
+  showToast('Note unarchived');
+}
 function togglePin(id) { const n = getNote(id); if (n) updateNote(id, { pinned: !n.pinned }); render(); }
 function setColor(id, color) { updateNote(id, { color }); render(); }
 
@@ -488,7 +525,11 @@ const viewHeading = document.getElementById('viewHeading');
 const emptyTrashBtn = document.createElement('button');
 emptyTrashBtn.type = 'button';
 emptyTrashBtn.className = 'empty-trash-btn hidden';
+const trashHint = document.createElement('p');
+trashHint.className = 'trash-hint hidden';
+trashHint.textContent = 'Notes in the trash are deleted permanently after 7 days.';
 viewHeading.insertAdjacentElement('afterend', emptyTrashBtn);
+emptyTrashBtn.insertAdjacentElement('afterend', trashHint);
 emptyTrashBtn.addEventListener('click', () => {
   const doomed = DATA.notes.filter((n) => n.trashed);
   if (!doomed.length) return;
@@ -544,6 +585,9 @@ function render() {
   const trashedCount = DATA.notes.filter((n) => n.trashed).length;
   const showEmptyTrash = VIEW.type === 'trash' && !SEARCH.trim() && trashedCount > 0;
   emptyTrashBtn.classList.toggle('hidden', !showEmptyTrash);
+  // Say out loud that the trash empties itself. purgeOldTrash deletes anything
+  // older than a week on startup, and nothing in the UI ever mentioned it.
+  trashHint.classList.toggle('hidden', !(VIEW.type === 'trash' && !SEARCH.trim()));
   if (showEmptyTrash) {
     emptyTrashBtn.innerHTML =
       '<svg viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V4h6v3"/>' +
@@ -581,6 +625,11 @@ function renderGrid(grid, notes, ctx) {
 function renderNoteCard(n, ctx) {
   const el = document.createElement('div');
   el.className = 'note-card';
+  // A div is not reachable by keyboard and announces nothing. Button semantics
+  // on the card itself, with the real buttons inside it still taking their own
+  // clicks because the handler checks closest('[data-act]') first.
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
   el.dataset.id = n.id;
   const bg = n.color && n.color !== 'default' ? `var(--c-${n.color})` : 'var(--surface)';
   el.style.background = bg;
@@ -644,6 +693,12 @@ function renderNoteCard(n, ctx) {
 
   el.innerHTML = inner;
 
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target !== el) return;          // let the inner buttons handle their own keys
+    e.preventDefault();
+    openEditor(n.id);
+  });
   el.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-act]');
     if (!btn) { openEditor(n.id); return; }
@@ -750,15 +805,37 @@ function onDragEnd(evt) {
 /* ================= Sidebar ================= */
 const sidebar = document.getElementById('sidebar');
 const sidebarScrim = document.getElementById('sidebarScrim');
+// One way to open and one to close, so the drawer's state, the page lock and
+// its reachability can never disagree. While closed it sits off-screen but was
+// still focusable and still read out, so tabbing from the menu button walked
+// invisibly through every nav item and label.
+const MQ_DRAWER = window.matchMedia('(max-width: 880px)');
+function setDrawer(open) {
+  // Everything here is conditional on actually being in drawer mode. Above
+  // 880px the sidebar is simply part of the page: no scrim, no page lock, and
+  // never inert.
+  const asDrawer = MQ_DRAWER.matches;
+  const shown = open && asDrawer;
+  sidebar.classList.toggle('open', shown);
+  sidebarScrim.classList.toggle('show', shown);
+  const concealed = asDrawer && !shown;
+  sidebar.setAttribute('aria-hidden', concealed ? 'true' : 'false');
+  if (concealed) sidebar.setAttribute('inert', ''); else sidebar.removeAttribute('inert');
+  // The board scrolled away underneath the scrim otherwise.
+  document.documentElement.classList.toggle('drawer-open', shown);
+  document.body.classList.toggle('drawer-open', shown);
+}
+function closeDrawer() { setDrawer(false); }
+// Re-evaluate on rotate/resize so a drawer left open does not strand the page
+// locked once the layout widens past the breakpoint.
+MQ_DRAWER.addEventListener('change', closeDrawer);
+closeDrawer();
+
 document.getElementById('menuBtn').addEventListener('click', () => {
-  if (window.matchMedia('(max-width: 880px)').matches) {
-    sidebar.classList.toggle('open');
-    sidebarScrim.classList.toggle('show');
-  } else {
-    sidebar.classList.toggle('collapsed');
-  }
+  if (MQ_DRAWER.matches) setDrawer(!sidebar.classList.contains('open'));
+  else sidebar.classList.toggle('collapsed');
 });
-sidebarScrim.addEventListener('click', () => { sidebar.classList.remove('open'); sidebarScrim.classList.remove('show'); });
+sidebarScrim.addEventListener('click', closeDrawer);
 
 document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
   btn.addEventListener('click', () => setView({ type: btn.dataset.view }));
@@ -770,7 +847,7 @@ function setView(v) {
   searchInput.value = '';
   clearSearchBtn.classList.add('hidden');
   document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v.type));
-  sidebar.classList.remove('open'); sidebarScrim.classList.remove('show');
+  closeDrawer();
   // VIEW has just changed, so the composer's draft needs re-seeding for the
   // label now open. Clicking away to get here already committed anything that
   // was half-written, so this discards nothing.
@@ -960,7 +1037,18 @@ function renderComposerChecklist() {
     const row = document.createElement('div');
     row.className = 'editor-checklist-row' + (item.checked ? ' checked' : '');
     row.dataset.id = item.id;   // focusChecklistRow finds the new row by this
-    row.innerHTML = `<button class="chk-toggle" role="checkbox" aria-checked="${item.checked ? 'true' : 'false'}" aria-label="${escapeHtml(item.text) || 'List item'}"></button><textarea rows="1" placeholder="List item">${escapeHtml(item.text)}</textarea>`;
+    // Mirrors the editor's row, including the way to remove an item — the
+    // composer's copy had drifted and offered no way to drop a line except
+    // emptying it and pressing backspace.
+    row.innerHTML = `<button class="chk-toggle" role="checkbox" aria-checked="${item.checked ? 'true' : 'false'}" aria-label="${escapeHtml(item.text) || 'List item'}"></button>`
+      + `<textarea rows="1" placeholder="List item">${escapeHtml(item.text)}</textarea>`
+      + `<button class="row-remove" title="Remove item" aria-label="Remove item"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>`;
+    row.querySelector('.row-remove').addEventListener('click', (e) => {
+      e.stopPropagation();
+      draft.items.splice(idx, 1);
+      if (!draft.items.length) draft.items.push({ id: uid(), text: '', checked: false });
+      renderComposerChecklist();
+    });
     const input = row.querySelector('textarea');
     focusOnPress(input);
     input.addEventListener('input', () => { item.text = input.value; autoGrowRow(input); });
@@ -1085,7 +1173,9 @@ function setToggleState(btn, on, offLabel, onLabel) {
   btn.title = label;
 }
 
+let editorReturnFocus = null;
 function hideEditor() {
+  editorReadonly = false;
   editorOverlay.classList.add('hidden');
   lockBackgroundScroll(false);
   editingId = null;
@@ -1094,12 +1184,30 @@ function hideEditor() {
   // a note deleted from its own menu would leave a stale card behind, because
   // that path renders before it closes.
   if (gridRenderDeferred) { gridRenderDeferred = false; render(); }
+  if (editorReturnFocus && document.contains(editorReturnFocus)) {
+    try { editorReturnFocus.focus(); } catch (e) { /* element went away */ }
+  }
+  editorReturnFocus = null;
 }
+
+// Escape closes whatever is on top — a popover first, then the note, then the
+// drawer. Nothing responded to it before.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const popoverOpen = Array.from(document.querySelectorAll('.popover'))
+    .some((pop) => !pop.classList.contains('hidden'));
+  if (popoverOpen) { hideAllPopovers(); return; }
+  if (!editorOverlay.classList.contains('hidden')) { closeEditor(); return; }
+  if (sidebar.classList.contains('open')) closeDrawer();
+});
 
 function refreshEditorFromData() {
   if (!editingId) return;
   const n = getNote(editingId);
-  if (!n || n.trashed) { hideEditor(); return; }
+  // Not `|| n.trashed` any more: a trashed note opens read-only instead of
+  // refusing to open. It still closes if the note is gone outright, which is
+  // what happens when undo removes the note being edited.
+  if (!n) { hideEditor(); return; }
   editorTitle.value = n.title || '';
   editor.style.background = n.color && n.color !== 'default' ? `var(--c-${n.color})` : 'var(--surface)';
   setToggleState(editorPinBtn, !!n.pinned, 'Pin note', 'Unpin note');
@@ -1118,6 +1226,19 @@ function refreshEditorFromData() {
     autoGrowEditorBody();
   }
   renderEditorLabels(n);
+  applyEditorReadonly();
+}
+
+// A note in the trash can be read but not changed. Restoring or deleting it
+// stays on its card, where those actions already are.
+let editorReadonly = false;
+function applyEditorReadonly() {
+  editor.classList.toggle('readonly', editorReadonly);
+  editorTitle.readOnly = editorReadonly;
+  editorBody.readOnly = editorReadonly;
+  editorChecklist.querySelectorAll('textarea').forEach((t) => { t.readOnly = editorReadonly; });
+  editorChecklist.querySelectorAll('button').forEach((b) => { b.disabled = editorReadonly; });
+  addChecklistItemBtn.disabled = editorReadonly;
 }
 
 function autoGrowEditorBody() {
@@ -1141,6 +1262,7 @@ editorBody.addEventListener('input', autoGrowEditorBody);
 // not an unusable app. The clamp below also ignores anything that is not
 // keyboard-shaped, and only resize is listened to — the scroll event was the
 // one producing nonsense.
+let KEYBOARD_INSET = 0;
 function updateKeyboardInset() {
   const vv = window.visualViewport;
   let inset = 0;
@@ -1148,6 +1270,7 @@ function updateKeyboardInset() {
     const raw = window.innerHeight - vv.height - vv.offsetTop;
     if (raw > 80 && raw < window.innerHeight * 0.7) inset = Math.round(raw);
   }
+  KEYBOARD_INSET = inset;
   document.documentElement.style.setProperty('--kb', inset + 'px');
 }
 if (window.visualViewport) {
@@ -1161,7 +1284,7 @@ updateKeyboardInset();
 // above the keyboard and above the action bar — and scroll by the shortfall.
 function keepFieldVisible(el) {
   if (!el || editorOverlay.classList.contains('hidden')) return;
-  const kb = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--kb'), 10) || 0;
+  const kb = KEYBOARD_INSET;   // cached by updateKeyboardInset, not re-read per keystroke
   const footer = editor.querySelector('.editor-footer');
   const safeBottom = editor.getBoundingClientRect().bottom - kb
     - (footer ? footer.offsetHeight : 0) - 10;
@@ -1203,25 +1326,22 @@ function openEditor(id) {
   const n = getNote(id);
   if (!n) return;
   editingId = id;
-  editorTitle.value = n.title || '';
-  editor.style.background = n.color && n.color !== 'default' ? `var(--c-${n.color})` : 'var(--surface)';
-  setToggleState(editorPinBtn, !!n.pinned, 'Pin note', 'Unpin note');
-  setToggleState(editorArchiveBtn, !!n.archived, 'Archive', 'Unarchive');
-
-  if (n.type === 'checklist') {
-    editorBody.classList.add('hidden');
-    editorChecklist.classList.remove('hidden');
-    addChecklistItemBtn.classList.remove('hidden');
-    renderEditorChecklist(n);
-  } else {
-    editorBody.classList.remove('hidden');
-    editorChecklist.classList.add('hidden');
-    addChecklistItemBtn.classList.add('hidden');
-    editorBody.value = n.body || '';
-  }
-  renderEditorLabels(n);
-  doneCollapsed = true;   // ticked section starts collapsed, as Keep does
+  // BEFORE the render below, not after: renderEditorChecklist reads
+  // doneCollapsed, so setting it afterwards meant the first draw of a checklist
+  // used the previous note's state — open one with the ticked section expanded,
+  // close it, open another, and that one came up expanded too.
+  doneCollapsed = true;
+  // Trashed notes are read-only. The grid's own comment claimed they could not
+  // be opened at all, but tapping one opened a fully editable note you could
+  // silently change while it sat in the bin.
+  editorReadonly = !!n.trashed;
+  // The field-by-field population lives in refreshEditorFromData; this used to
+  // be a second copy of it, and the two had already drifted apart.
+  refreshEditorFromData();
   resetHistory();   // a fresh undo session, scoped to this note
+  // Remember what to hand focus back to, so closing does not dump the reader at
+  // the top of the document.
+  editorReturnFocus = document.activeElement;
   editorOverlay.classList.remove('hidden');
   lockBackgroundScroll(true);
   editor.scrollTop = 0;   // always begin at the note's title
@@ -1392,6 +1512,7 @@ function renderEditorLabels(n) {
     if (!l) return '';
     return `<span class="editor-label-chip" data-id="${id}">${escapeHtml(l.name)}<button data-remove="${id}"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button></span>`;
   }).join('');
+  editorLabels.classList.toggle('hidden', !editorLabels.innerHTML);
   editorLabels.querySelectorAll('[data-remove]').forEach((btn) => {
     btn.addEventListener('click', () => { toggleNoteLabel(n.id, btn.dataset.remove); renderEditorLabels(getNote(n.id)); render(); });
   });
@@ -1415,8 +1536,12 @@ editorTitle.addEventListener('input', commitEditorText);
 editorBody.addEventListener('input', commitEditorText);
 
 function closeEditor() {
-  commitEditorTextNow();   // flush, do not reschedule — see commitEditorTextNow
   const n = getNote(editingId);
+  // Nothing was editable, so there is nothing to commit and nothing to tidy
+  // away — and the empty-note destructor below must not run over something
+  // sitting in the trash.
+  if (editorReadonly) { hideEditor(); render(); return; }
+  commitEditorTextNow();   // flush, do not reschedule — see commitEditorTextNow
   if (n && n.type === 'text' && !n.title.trim() && !n.body.trim()) deleteForever(n.id);
   else if (n && n.type === 'checklist' && !n.title.trim() && !(n.items || []).some((i) => i.text.trim())) deleteForever(n.id);
   hideEditor();
@@ -1476,7 +1601,7 @@ document.addEventListener('click', (e) => {
 const colorPopover = document.getElementById('colorPopover');
 const colorGrid = document.getElementById('colorGrid');
 let colorTarget = null;
-colorGrid.innerHTML = COLORS.map((c) => `<button class="color-swatch" data-key="${c.key}" style="background:${c.key === 'default' ? 'var(--surface)' : `var(--c-${c.key})`}" title="${c.label}"></button>`).join('');
+colorGrid.innerHTML = COLORS.map((c) => `<button type="button" class="color-swatch" data-key="${c.key}" style="background:${c.key === 'default' ? 'var(--surface)' : `var(--c-${c.key})`}" title="${c.label}" aria-label="${c.label}" aria-pressed="false"></button>`).join('');
 colorGrid.querySelectorAll('.color-swatch').forEach((sw) => {
   sw.addEventListener('click', () => {
     const key = sw.dataset.key;
@@ -1488,9 +1613,23 @@ colorGrid.querySelectorAll('.color-swatch').forEach((sw) => {
     hideAllPopovers();
   });
 });
+function markCurrentColor(key) {
+  // .color-swatch.selected was styled but never applied, so the picker gave no
+  // sign of the note's current colour.
+  colorGrid.querySelectorAll('.color-swatch').forEach((sw) => {
+    const on = sw.dataset.key === key;
+    sw.classList.toggle('selected', on);
+    sw.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
 function openColorPopover(anchor, targetId) {
   hideAllPopovers();
   colorTarget = targetId;
+  const current = targetId === 'composer'
+    ? (draft.color || 'default')
+    : ((getNote(targetId) || {}).color || 'default');
+  markCurrentColor(current);
   positionPopover(colorPopover, anchor);
 }
 
@@ -1509,7 +1648,9 @@ moreConvertBtn.addEventListener('click', () => {
   if (!moreTarget) return;
   convertNoteType(moreTarget);
   render();
-  if (editingId === moreTarget) openEditor(moreTarget); // refresh editor fields to match new type
+  // refreshEditorFromData, not openEditor: reopening threw away the undo
+  // session for the note and jumped the reader back to the title.
+  if (editingId === moreTarget) refreshEditorFromData();
 });
 document.getElementById('moreDeleteBtn').addEventListener('click', () => {
   hideAllPopovers();
@@ -1556,7 +1697,7 @@ function renderLabelPopoverList() {
   const current = currentLabelSet();
   labelPopoverList.innerHTML = DATA.labels.map((l) => {
     const checked = current.includes(l.id);
-    return `<div class="label-popover-row ${checked ? 'checked' : ''}" data-id="${l.id}"><span class="chk"></span><span>${escapeHtml(l.name)}</span></div>`;
+    return `<button type="button" class="label-popover-row ${checked ? 'checked' : ''}" data-id="${l.id}" role="checkbox" aria-checked="${checked ? 'true' : 'false'}"><span class="chk"></span><span>${escapeHtml(l.name)}</span></button>`;
   }).join('') || '<div style="padding:10px;color:var(--text-dim);font-size:13px;">No labels yet</div>';
   labelPopoverList.querySelectorAll('.label-popover-row').forEach((row) => {
     row.addEventListener('click', () => {
@@ -1615,12 +1756,32 @@ const styleTag = document.createElement('style');
 styleTag.textContent = '@keyframes spin{to{transform:rotate(360deg)}}';
 document.head.appendChild(styleTag);
 
-function showToast(msg) {
+// Optionally carries an action. Trashing and archiving happened silently and
+// could not be taken back — the editor's undo is scoped to one note's contents,
+// so it never covered them. Keep answers this with an Undo in the toast.
+function showToast(msg, actionLabel, onAction) {
   const t = document.getElementById('toast');
-  t.textContent = msg;
+  t.innerHTML = '';
+  const text = document.createElement('span');
+  text.textContent = msg;
+  t.appendChild(text);
+  if (actionLabel && onAction) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = actionLabel;
+    btn.addEventListener('click', () => {
+      t.classList.add('hidden');
+      clearTimeout(showToast._t);
+      onAction();
+    });
+    t.appendChild(btn);
+  }
   t.classList.remove('hidden');
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => t.classList.add('hidden'), 3500);
+  // Longer when there is something to act on — 3.5s is not enough to notice an
+  // Undo, move a thumb to it and press it.
+  showToast._t = setTimeout(() => t.classList.add('hidden'), actionLabel ? 7000 : 3500);
 }
 
 /* ================= Init ================= */
