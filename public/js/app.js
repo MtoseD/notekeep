@@ -7,7 +7,7 @@
 
 'use strict';
 
-const BUILD_ID = '2026-10-25.1';
+const BUILD_ID = '2026-12-07.1';
 console.log('NoteKeep build', BUILD_ID);
 
 // Upper bound on checklist rows drawn into a card preview. Keep this at or
@@ -504,6 +504,13 @@ emptyTrashBtn.addEventListener('click', () => {
 const emptyState = document.getElementById('emptyState');
 const emptyStateText = document.getElementById('emptyStateText');
 
+// On a phone the open note covers the whole screen, so rebuilding the grid
+// behind it is work on pixels nobody can see — and it happens on every
+// keystroke, every tick and every sync. Defer it and flush once on the way out.
+const MQ_FULLSCREEN_EDITOR = window.matchMedia('(max-width:520px)');
+let gridRenderDeferred = false;
+function gridIsHidden() { return !!editingId && MQ_FULLSCREEN_EDITOR.matches; }
+
 function render() {
   // The sidebar label list is part of rendering DATA, so it belongs here
   // rather than at each call site. It used to be the caller's job, and
@@ -546,6 +553,8 @@ function render() {
 
   const showSections = pinned.length > 0 && others.length > 0 && !flat;
   if (showSections) { pinnedHeading.classList.remove('hidden'); othersHeading.classList.remove('hidden'); }
+
+  if (gridIsHidden()) { gridRenderDeferred = true; return; }
 
   renderGrid(pinnedGrid, pinned, { pinnedContext: true });
   renderGrid(notesGrid, others, { pinnedContext: false });
@@ -671,13 +680,27 @@ function layoutMasonry(grid) {
   // visually clipped by the grid row sizing — unlike getBoundingClientRect,
   // which only reports the clipped height and was locking every card to
   // the minimum size.
-  cards.forEach((card) => {
-    const h = card.scrollHeight;
-    const span = Math.ceil((h + gap + 2) / (row + gap));
-    card.style.gridRowEnd = `span ${span}`;
-
+  // Measure everything first, then write everything. Interleaving a write with
+  // the next card's read forced the browser to re-lay-out the whole grid once
+  // per card; with 200 notes that is hundreds of synchronous layouts on every
+  // render, and it is what makes the board settle in a jolt. Reading in one
+  // pass costs a single flush.
+  //
+  // Measuring before the span is applied is safe: a card clips its content with
+  // overflow:hidden, so the content's own height comes from its max-height and
+  // line-clamp, not from the card's grid span.
+  const measured = cards.map((card) => {
     const content = card.querySelector('.note-body, .note-checklist');
-    if (content) card.classList.toggle('has-more', content.scrollHeight > content.clientHeight + 2);
+    return {
+      card,
+      content,
+      h: card.scrollHeight,
+      more: content ? content.scrollHeight > content.clientHeight + 2 : false,
+    };
+  });
+  measured.forEach(({ card, content, h, more }) => {
+    card.style.gridRowEnd = `span ${Math.ceil((h + gap + 2) / (row + gap))}`;
+    if (content) card.classList.toggle('has-more', more);
   });
 }
 window.addEventListener('resize', debounce(() => { layoutMasonry(pinnedGrid); layoutMasonry(notesGrid); }, 150));
@@ -696,8 +719,13 @@ function setupSortable() {
   const opts = {
     group: 'notes-group',
     animation: 150,
-    delay: 80,
+    // 80ms was short enough that starting a scroll picked a card up instead.
+    // 200ms is a deliberate press; touchStartThreshold then cancels it the
+    // moment the finger travels, so a flick always scrolls and only a still
+    // finger drags.
+    delay: 200,
     delayOnTouchOnly: true,
+    touchStartThreshold: 6,
     onEnd: onDragEnd,
   };
   sortablePinned = new Sortable(pinnedGrid, opts);
@@ -825,10 +853,13 @@ document.getElementById('addLabelBtn').addEventListener('click', () => {
 /* ================= Search ================= */
 const searchInput = document.getElementById('searchInput');
 const clearSearchBtn = document.getElementById('clearSearchBtn');
+// Debounced: a full grid rebuild per keystroke made typing in the search box
+// stutter on a long list. 120ms is below the threshold where it reads as lag.
+const renderSearchResults = debounce(render, 120);
 searchInput.addEventListener('input', () => {
   SEARCH = searchInput.value;
   clearSearchBtn.classList.toggle('hidden', !SEARCH);
-  render();
+  renderSearchResults();
 });
 clearSearchBtn.addEventListener('click', () => { searchInput.value = ''; SEARCH = ''; clearSearchBtn.classList.add('hidden'); render(); });
 
@@ -929,7 +960,7 @@ function renderComposerChecklist() {
     const row = document.createElement('div');
     row.className = 'editor-checklist-row' + (item.checked ? ' checked' : '');
     row.dataset.id = item.id;   // focusChecklistRow finds the new row by this
-    row.innerHTML = `<button class="chk-toggle" data-idx="${idx}"></button><textarea rows="1" placeholder="List item">${escapeHtml(item.text)}</textarea>`;
+    row.innerHTML = `<button class="chk-toggle" role="checkbox" aria-checked="${item.checked ? 'true' : 'false'}" aria-label="${escapeHtml(item.text) || 'List item'}"></button><textarea rows="1" placeholder="List item">${escapeHtml(item.text)}</textarea>`;
     const input = row.querySelector('textarea');
     focusOnPress(input);
     input.addEventListener('input', () => { item.text = input.value; autoGrowRow(input); });
@@ -1043,11 +1074,26 @@ function autoGrowRow(el) {
 // its own menu used to hide the overlay directly and skip both — which left
 // the whole app unable to scroll until some other path happened to call
 // closeEditor(), the "open and close a note and it works again" workaround.
+// A toggle that signals itself with colour alone says nothing to a screen
+// reader, and its name stayed "Pin note" even once the note was pinned.
+function setToggleState(btn, on, offLabel, onLabel) {
+  if (!btn) return;
+  btn.classList.toggle('on', on);
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  const label = on ? onLabel : offLabel;
+  btn.setAttribute('aria-label', label);
+  btn.title = label;
+}
+
 function hideEditor() {
   editorOverlay.classList.add('hidden');
   lockBackgroundScroll(false);
   editingId = null;
   resetHistory();
+  // Anything the grid missed while it was covered gets drawn now. Without this
+  // a note deleted from its own menu would leave a stale card behind, because
+  // that path renders before it closes.
+  if (gridRenderDeferred) { gridRenderDeferred = false; render(); }
 }
 
 function refreshEditorFromData() {
@@ -1056,8 +1102,8 @@ function refreshEditorFromData() {
   if (!n || n.trashed) { hideEditor(); return; }
   editorTitle.value = n.title || '';
   editor.style.background = n.color && n.color !== 'default' ? `var(--c-${n.color})` : 'var(--surface)';
-  editorPinBtn.classList.toggle('on', !!n.pinned);
-  editorArchiveBtn.classList.toggle('on', !!n.archived);
+  setToggleState(editorPinBtn, !!n.pinned, 'Pin note', 'Unpin note');
+  setToggleState(editorArchiveBtn, !!n.archived, 'Archive', 'Unarchive');
   if (n.type === 'checklist') {
     editorBody.classList.add('hidden');
     editorChecklist.classList.remove('hidden');
@@ -1075,8 +1121,11 @@ function refreshEditorFromData() {
 }
 
 function autoGrowEditorBody() {
-  editorBody.style.height = 'auto';
-  editorBody.style.height = editorBody.scrollHeight + 'px';
+  // Via autoGrowRow for its zero-measurement guard. This used to commit
+  // scrollHeight unguarded, so sizing the body while the overlay was still
+  // display:none collapsed it to 0 — the same fault that made the composer's
+  // field vanish.
+  autoGrowRow(editorBody);
 }
 editorBody.addEventListener('input', autoGrowEditorBody);
 
@@ -1156,8 +1205,8 @@ function openEditor(id) {
   editingId = id;
   editorTitle.value = n.title || '';
   editor.style.background = n.color && n.color !== 'default' ? `var(--c-${n.color})` : 'var(--surface)';
-  editorPinBtn.classList.toggle('on', !!n.pinned);
-  editorArchiveBtn.classList.toggle('on', !!n.archived);
+  setToggleState(editorPinBtn, !!n.pinned, 'Pin note', 'Unpin note');
+  setToggleState(editorArchiveBtn, !!n.archived, 'Archive', 'Unarchive');
 
   if (n.type === 'checklist') {
     editorBody.classList.add('hidden');
@@ -1250,9 +1299,9 @@ function renderEditorChecklist(n) {
     row.dataset.id = item.id;
     row.innerHTML = `
       <svg class="row-drag" viewBox="0 0 24 24"><path d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01"/></svg>
-      <button class="chk-toggle"></button>
+      <button class="chk-toggle" role="checkbox" aria-checked="${item.checked ? 'true' : 'false'}" aria-label="${escapeHtml(item.text) || 'List item'}"></button>
       <textarea rows="1" placeholder="List item">${escapeHtml(item.text)}</textarea>
-      <button class="row-remove"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      <button class="row-remove" title="Remove item" aria-label="Remove item"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
     `;
     bindTap(row.querySelector('.chk-toggle'), () => {
       toggleChecklistItem(n, item.id); touch(n); saveLocal(); renderEditorChecklist(n); render();
@@ -1348,18 +1397,25 @@ function renderEditorLabels(n) {
   });
 }
 
-const commitEditorText = debounce(() => {
+// Split so closing a note can FLUSH what was typed instead of rescheduling it.
+// closeEditor used to call the debounced wrapper, which only pushed the commit
+// 300ms further out — so a note closed within 300ms of typing still had an
+// empty title and body when the "is this note empty?" check ran, and was
+// deleteForever()'d. Typing into a brand new note and closing it quickly
+// destroyed it outright, not even to the trash.
+function commitEditorTextNow() {
   const n = getNote(editingId);
   if (!n) return;
   if (n.type === 'text') { n.title = editorTitle.value; n.body = editorBody.value; }
   else { n.title = editorTitle.value; }
   touch(n); saveLocal(); render();
-}, 300);
+}
+const commitEditorText = debounce(commitEditorTextNow, 300);
 editorTitle.addEventListener('input', commitEditorText);
 editorBody.addEventListener('input', commitEditorText);
 
 function closeEditor() {
-  commitEditorText();
+  commitEditorTextNow();   // flush, do not reschedule — see commitEditorTextNow
   const n = getNote(editingId);
   if (n && n.type === 'text' && !n.title.trim() && !n.body.trim()) deleteForever(n.id);
   else if (n && n.type === 'checklist' && !n.title.trim() && !(n.items || []).some((i) => i.text.trim())) deleteForever(n.id);
@@ -1381,7 +1437,13 @@ document.addEventListener('keydown', (e) => {
   if (e.shiftKey) redo(); else undo();
 });
 
-editorPinBtn.addEventListener('click', () => { togglePin(editingId); editorPinBtn.classList.toggle('on'); });
+editorPinBtn.addEventListener('click', () => {
+  togglePin(editingId);
+  const n = getNote(editingId);
+  // Read the state back rather than blind-toggling the class, which could drift
+  // out of step with the note it is supposed to describe.
+  setToggleState(editorPinBtn, !!(n && n.pinned), 'Pin note', 'Unpin note');
+});
 editorArchiveBtn.addEventListener('click', () => { archiveNote(editingId); closeEditor(); });
 document.getElementById('editorColorBtn').addEventListener('click', (e) => openColorPopover(e.currentTarget, editingId));
 document.getElementById('editorLabelBtn').addEventListener('click', (e) => openLabelPopover(e.currentTarget, editingId));
