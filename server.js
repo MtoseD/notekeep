@@ -97,7 +97,16 @@ app.put('/api/data', async (req, res) => {
     if (exists && !force) {
       const stat = await client.stat('/' + DATA_FILE);
       const currentVersion = (stat.etag || stat.lastmod || String(stat.size)) + '';
-      if (baseVersion && currentVersion !== baseVersion) {
+      // A falsy baseVersion used to mean "skip the check", which made this
+      // endpoint a blind overwrite for any client that had not pulled yet — and
+      // that is exactly the state a fresh install is in. init() renders a live,
+      // note-accepting UI before it awaits the first pull, so a note typed
+      // inside that window pushed a dataset of one with baseVersion null, and
+      // putFileContents below destroyed every note and label in the Nextcloud.
+      // A client that has never read this file cannot be a legitimate successor
+      // to it, so answer with the same 409 as a stale write: the client merges
+      // the remote copy in and re-pushes, and nothing is lost from either side.
+      if (!baseVersion || currentVersion !== baseVersion) {
         const remoteContent = await client.getFileContents('/' + DATA_FILE, { format: 'text' });
         let remoteData;
         try { remoteData = JSON.parse(remoteContent); } catch (e) { remoteData = EMPTY_DATA; }

@@ -7,7 +7,7 @@
 
 'use strict';
 
-const BUILD_ID = '2026-12-07.2';
+const BUILD_ID = '2026-12-09.1';
 console.log('NoteKeep build', BUILD_ID);
 
 // Upper bound on checklist rows drawn into a card preview. Keep this at or
@@ -61,6 +61,13 @@ let SERVER_VERSION = null;
 // edits were overwritten by an older server copy — silent data loss, and the
 // reported "sync deleted everything / went back to the server version".
 let DIRTY = false;
+// Bumped by every local save. pushToServer captures it before the request and
+// only clears DIRTY if it has not moved since, because the PUT body is
+// serialised at request time: an edit that landed mid-flight was marked as
+// pushed by the setDirty(false) that followed, then skipped by the next
+// debounced push because DIRTY was already false. Those keystrokes stayed on
+// the device while the UI reported "Synced with Nextcloud".
+let LOCAL_REV = 0;
 async function setDirty(v) {
   // Only persist a CHANGE. Every keystroke calls saveLocal, which called this
   // with true while it was already true — a second IndexedDB write per
@@ -72,6 +79,22 @@ async function setDirty(v) {
 let VIEW = { type: 'notes' }; // {type:'notes'|'archive'|'trash'|'label', labelId}
 let SEARCH = '';
 let TOKEN = localStorage.getItem('nk_token') || '';
+// Set when the token prompt is cancelled, and the reason there is one helper
+// for this at all: the prompt used to live in two places with two behaviours.
+// pingServer's copy was `window.prompt(...) || ''`, which cannot be cancelled
+// out of and stored an empty token, and because _retried is per-request the
+// 20-second pull re-prompted indefinitely afterwards. window.prompt blocks the
+// main thread, so the app was unusable in 20-second slices with no way out but
+// force-quitting it. One declined answer now holds for the session.
+let TOKEN_DECLINED = false;
+function askForToken() {
+  if (TOKEN_DECLINED) return '';
+  const entered = window.prompt('This NoteKeep server requires an access token:');
+  if (entered === null || !entered.trim()) { TOKEN_DECLINED = true; return ''; }
+  TOKEN = entered.trim();
+  localStorage.setItem('nk_token', TOKEN);
+  return TOKEN;
+}
 
 /* ================= API ================= */
 // Off the home network the server's host resolves but never answers, so a bare
@@ -95,12 +118,7 @@ async function apiFetch(url, opts = {}) {
     clearTimeout(timer);
   }
   if (res.status === 401 && !opts._retried) {
-    const entered = window.prompt('This NoteKeep server requires an access token:');
-    // Cancelling returns null. Retrying with an empty token just earns another
-    // 401 and another prompt, forever, with no way out of the dialog.
-    if (entered === null || !entered.trim()) throw new Error('access token required');
-    TOKEN = entered.trim();
-    localStorage.setItem('nk_token', TOKEN);
+    if (!askForToken()) throw new Error('access token required');
     return apiFetch(url, Object.assign({}, opts, { _retried: true }));
   }
   return res;
@@ -110,10 +128,7 @@ async function pingServer() {
   try {
     const res = await apiFetch('/api/ping');
     const j = await res.json();
-    if (j.tokenRequired && !TOKEN) {
-      TOKEN = window.prompt('This NoteKeep server requires an access token:') || '';
-      localStorage.setItem('nk_token', TOKEN);
-    }
+    if (j.tokenRequired && !TOKEN) askForToken();
   } catch (e) { /* offline, ignore */ }
 }
 
@@ -150,8 +165,23 @@ async function pullFromServer(showToastOnFail) {
         cacheLocally(DATA, SERVER_VERSION);
         pushToServer();
       }
+      // The grid re-rendered, but the open note keeps its own copy of the text
+      // in its fields, and render() returns early while the full-screen editor
+      // covers the grid. Without this the next keystroke committed those stale
+      // fields over whatever the merge had just accepted from the other device,
+      // destroying the remote edit with no conflict and no toast. Anyone
+      // actively typing is left alone: their text is 300ms from being committed
+      // and wins on updatedAt anyway, and yanking it out mid-sentence would be
+      // its own kind of data loss.
+      if (editingId && !editorFieldFocused()) refreshEditorFromData();
     }
     setSyncStatus('ok');
+    // A completed pull proves the server is reachable again. If we still hold
+    // unpushed edits, push them now: the merge branch above only runs when the
+    // server version has moved, so a push that failed while the server sat
+    // unchanged was never retried by anything, and every later pull reported
+    // "Synced with Nextcloud" over edits that existed only on this device.
+    if (DIRTY) pushToServer();
   } catch (e) {
     setSyncStatus('offline');
     if (showToastOnFail) showToast("Can't reach your Nextcloud: " + e.message);
@@ -176,6 +206,10 @@ async function cacheLocally(data, version) {
 const pushToServer = debounce(async () => {
   if (!DIRTY) return;
   setSyncSpinning(true);
+  // Captured before the body below is serialised and re-checked after the round
+  // trip: anything saved while the PUT was in flight is not covered by it and
+  // has to stay dirty.
+  const sentRev = LOCAL_REV;
   try {
     const res = await apiFetch('/api/data', {
       method: 'PUT',
@@ -194,11 +228,17 @@ const pushToServer = debounce(async () => {
     if (!res.ok) throw new Error('push failed ' + res.status);
     const j = await res.json();
     SERVER_VERSION = j.version;
-    await setDirty(false);
+    if (LOCAL_REV === sentRev) await setDirty(false);
     cacheLocally(DATA, SERVER_VERSION);
     setSyncStatus('ok');
+    if (LOCAL_REV !== sentRev) pushToServer();
   } catch (e) {
-    setSyncStatus('offline'); // will retry on next periodic pull/push cycle
+    // Left dirty deliberately. The retry is the `if (DIRTY) pushToServer()` at
+    // the end of every successful pull — the periodic one, the one on
+    // visibilitychange, the one on 'online', and the sync button all reach it.
+    // The comment here used to promise a "periodic pull/push cycle" that did
+    // not exist, and a push that failed once was simply never sent again.
+    setSyncStatus('offline');
   } finally {
     setSyncSpinning(false);
   }
@@ -321,6 +361,7 @@ function updateHistoryButtons() {
 
 async function saveLocal() {
   if (!APPLYING_HISTORY) scheduleHistory();
+  LOCAL_REV++;
   await setDirty(true);
   try { await NKDB.set('data', DATA); } catch (e) { console.warn('Local cache write failed:', e); }
   pushToServer();
@@ -622,14 +663,33 @@ function renderGrid(grid, notes, ctx) {
   notes.forEach((n) => grid.appendChild(renderNoteCard(n, ctx)));
 }
 
+// What a screen reader reads when a card takes focus. setAttribute does not
+// parse markup, so this needs no escaping — unlike everything built into
+// innerHTML below it.
+function cardAriaLabel(n) {
+  const title = (n.title || '').trim();
+  const count = (n.items || []).length;
+  const rest = n.type === 'checklist'
+    ? `checklist, ${count} item${count === 1 ? '' : 's'}`
+    : (n.body || '').trim().slice(0, 80);
+  return [title || 'Untitled note', rest].filter(Boolean).join(', ');
+}
+
 function renderNoteCard(n, ctx) {
   const el = document.createElement('div');
   el.className = 'note-card';
-  // A div is not reachable by keyboard and announces nothing. Button semantics
-  // on the card itself, with the real buttons inside it still taking their own
-  // clicks because the handler checks closest('[data-act]') first.
+  // A div is not reachable by keyboard and announces nothing, so the card is
+  // focusable and carries a label. NOT role="button": that role makes its
+  // descendants presentational, so every real button inside the card — pin,
+  // colour, label, archive, more, and Restore / Delete forever in the trash —
+  // stopped being announced or reachable for a screen-reader user. Trading the
+  // card's six controls for one openable card was a worse deal than the plain
+  // div it replaced. (The proper fix is a dedicated "Open note" control inside
+  // the card, with the actions as its siblings; this keeps both reachable
+  // without that restructuring.)
   el.tabIndex = 0;
-  el.setAttribute('role', 'button');
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', cardAriaLabel(n));
   el.dataset.id = n.id;
   const bg = n.color && n.color !== 'default' ? `var(--c-${n.color})` : 'var(--surface)';
   el.style.background = bg;
@@ -637,8 +697,11 @@ function renderNoteCard(n, ctx) {
 
   const inTrash = VIEW.type === 'trash' && !SEARCH.trim();
   // Trash cards keep their actions on phones: the footer is hidden there for
-  // ordinary notes (you open the note to act on it), but a trashed note cannot
-  // be opened, so Restore and Delete forever were simply unreachable on mobile.
+  // ordinary notes (you open the note to act on it), but a trashed note only
+  // opens read-only, so Restore and Delete forever would otherwise be
+  // unreachable on mobile. (This said "a trashed note cannot be opened" for
+  // several builds after that stopped being true — see openEditor, which
+  // opened one fully editable.)
   if (inTrash) el.classList.add('in-trash');
 
   let inner = '';
@@ -1200,6 +1263,14 @@ document.addEventListener('keydown', (e) => {
   if (!editorOverlay.classList.contains('hidden')) { closeEditor(); return; }
   if (sidebar.classList.contains('open')) closeDrawer();
 });
+
+// True while the caret is in one of the open note's own text fields. Used to
+// decide whether a sync may repopulate the editor underneath the person using it.
+function editorFieldFocused() {
+  const a = document.activeElement;
+  if (!a || !editorOverlay || !editorOverlay.contains(a)) return false;
+  return a.tagName === 'TEXTAREA' || a.tagName === 'INPUT';
+}
 
 function refreshEditorFromData() {
   if (!editingId) return;

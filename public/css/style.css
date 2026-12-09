@@ -13,7 +13,7 @@
      stylesheet and script from different deploys — a mismatch has three
      times now presented as a mystery bug (unstyled controls, a light
      theme, "everything is broken") rather than as what it is. */
-  --build:"2026-12-07.2";
+  --build:"2026-12-09.1";
   --bg:#F2EFE9;
   --surface:#FFFFFF;
   --surface-2:#EDEAE3;
@@ -380,7 +380,13 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
      --text with opacity keeps a fixed ratio whatever the card is tinted. */
   color:var(--text); opacity:.75;
 }
-.note-checklist-more, .note-card .note-checklist li.checked span{ color:var(--text); opacity:.6; }
+/* .6 measured below 4.5:1 on 23 of the 24 card/theme combinations, and on a
+   white card it was worse than the --text-dim it replaced: 4.00:1 against
+   5.55:1. The chip rule above gets away with .75 only because it has its own
+   --surface-2 background to sit on; this text composites straight onto the note
+   colour. .8 is the lowest value that clears 4.5:1 everywhere — worst cases
+   4.78:1 on light coral and 5.12:1 on dark sand. */
+.note-checklist-more, .note-card .note-checklist li.checked span{ color:var(--text); opacity:.8; }
 
 .note-footer{ display:flex; align-items:center; opacity:0; transition:opacity .12s; margin-top:auto; padding-top:6px; height:32px; flex:none; }
 .note-card:hover .note-footer{ opacity:1; }
