@@ -7,7 +7,7 @@
 
 'use strict';
 
-const BUILD_ID = '2026-12-09.1';
+const BUILD_ID = '2026-12-12.1';
 console.log('NoteKeep build', BUILD_ID);
 
 // Upper bound on checklist rows drawn into a card preview. Keep this at or
@@ -252,9 +252,20 @@ function mergeData(local, remote) {
     const r = byId.get(n.id);
     if (!r || (n.updatedAt || 0) >= (r.updatedAt || 0)) byId.set(n.id, n);
   });
+  // Labels merge last-write-wins per id, NOT as a union. A union cannot express
+  // deletion: whichever side still held the label put it straight back, the
+  // restored set was pushed, and the label returned for good on every device.
+  // Each label now carries updatedAt, and a delete leaves a tombstone
+  // (deletedAt) that travels like any other edit and wins when it is newer.
+  // Absent from one side still means "that side has not heard of it", never
+  // "deleted" — which is why the tombstone has to be kept and synced, and is
+  // only purged long after every device has had a chance to see it.
   const labelIds = new Map();
   (remote.labels || []).forEach((l) => labelIds.set(l.id, l));
-  (local.labels || []).forEach((l) => labelIds.set(l.id, l));
+  (local.labels || []).forEach((l) => {
+    const r = labelIds.get(l.id);
+    if (!r || (l.updatedAt || 0) >= (r.updatedAt || 0)) labelIds.set(l.id, l);
+  });
   return { notes: Array.from(byId.values()), labels: Array.from(labelIds.values()) };
 }
 
@@ -388,7 +399,7 @@ function createNote({ title, body, items, type, color, pinned, labels, archived 
     archived: !!archived,
     trashed: false,
     trashedAt: null,
-    labels: labels ? labels.slice() : [],
+    labels: labels ? labels.filter((id) => !!findLabel(id)) : [],
     order: nextOrder(),
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -471,15 +482,46 @@ function purgeOldTrash() {
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const before = DATA.notes.length;
   DATA.notes = DATA.notes.filter((n) => !(n.trashed && n.trashedAt && n.trashedAt < weekAgo));
-  if (DATA.notes.length !== before) saveLocal();
+  // Label tombstones go after 30 days, not 7. Dropping one while another device
+  // still holds the live label would let that device reintroduce it, since an
+  // id missing from a dataset reads as "not heard of" rather than "deleted".
+  // 30 days is well past any plausible stretch of a phone being offline.
+  const monthAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const labelsBefore = DATA.labels.length;
+  DATA.labels = DATA.labels.filter((l) => !(l.deletedAt && l.deletedAt < monthAgo));
+  if (DATA.notes.length !== before || DATA.labels.length !== labelsBefore) saveLocal();
+}
+
+// Every label read in the app goes through one of these two. A tombstone is
+// still a member of DATA.labels and must never reach a sidebar row, a chip, the
+// label popover or the search index; keeping that filter in one place is what
+// stops the next call site from forgetting it.
+function activeLabels() {
+  return DATA.labels.filter((l) => !l.deletedAt);
+}
+function findLabel(id) {
+  const l = DATA.labels.find((x) => x.id === id);
+  return l && !l.deletedAt ? l : undefined;
 }
 
 function addLabel(name) {
   name = (name || '').trim();
   if (!name) return null;
+  // Deliberately searches tombstones too. Re-adding a label you deleted should
+  // revive that label, not mint a second id with the same name — the old id is
+  // still on other devices' notes, and two labels reading "Work" is the bug
+  // this whole change exists to stop.
   const existing = DATA.labels.find((l) => l.name.toLowerCase() === name.toLowerCase());
-  if (existing) return existing;
-  const label = { id: uid(), name };
+  if (existing) {
+    if (existing.deletedAt) {
+      delete existing.deletedAt;
+      existing.updatedAt = Date.now();
+      saveLocal();
+      renderSidebarLabels();
+    }
+    return existing;
+  }
+  const label = { id: uid(), name, updatedAt: Date.now() };
   DATA.labels.push(label);
   saveLocal();
   renderSidebarLabels();
@@ -487,19 +529,33 @@ function addLabel(name) {
 }
 
 function renameLabel(id) {
-  const label = DATA.labels.find((l) => l.id === id);
+  const label = findLabel(id);
   if (!label) return;
   const name = window.prompt('Rename label', label.name);
   if (!name || !name.trim()) return;
   label.name = name.trim();
+  label.updatedAt = Date.now();
   saveLocal();
   render();
 }
 
 function deleteLabel(id) {
   if (!window.confirm('Delete this label? It will be removed from all notes.')) return;
-  DATA.labels = DATA.labels.filter((l) => l.id !== id);
-  DATA.notes.forEach((n) => { n.labels = (n.labels || []).filter((lid) => lid !== id); });
+  const label = findLabel(id);
+  if (!label) return;
+  // A tombstone rather than a splice — see mergeData. The record stays in the
+  // dataset so the deletion is something the other devices can receive;
+  // activeLabels() and findLabel() keep it out of the interface.
+  label.deletedAt = Date.now();
+  label.updatedAt = label.deletedAt;
+  // touch() every note the id comes off. Without it those notes kept their old
+  // updatedAt, so a server copy that was newer for any unrelated reason won the
+  // merge and carried the label reference back in with it.
+  DATA.notes.forEach((n) => {
+    if (!(n.labels || []).includes(id)) return;
+    n.labels = n.labels.filter((lid) => lid !== id);
+    touch(n);
+  });
   if (VIEW.type === 'label' && VIEW.labelId === id) setView({ type: 'notes' });
   saveLocal();
   render();
@@ -510,7 +566,11 @@ function toggleNoteLabel(noteId, labelId) {
   if (!n) return;
   n.labels = n.labels || [];
   const i = n.labels.indexOf(labelId);
-  if (i >= 0) n.labels.splice(i, 1); else n.labels.push(labelId);
+  // Removing is always allowed (it may be a stale id); adding is not, or a
+  // label deleted on another device mid-session gets re-attached here.
+  if (i >= 0) n.labels.splice(i, 1);
+  else if (findLabel(labelId)) n.labels.push(labelId);
+  else return;
   touch(n);
   saveLocal();
 }
@@ -536,7 +596,7 @@ function matchesSearch(n, q) {
   if (n.title && n.title.toLowerCase().includes(q)) return true;
   if (n.body && n.body.toLowerCase().includes(q)) return true;
   if (n.items && n.items.some((i) => i.text.toLowerCase().includes(q))) return true;
-  const labelNames = (n.labels || []).map((id) => (DATA.labels.find((l) => l.id === id) || {}).name || '');
+  const labelNames = (n.labels || []).map((id) => (findLabel(id) || {}).name || '');
   if (labelNames.some((name) => name.toLowerCase().includes(q))) return true;
   return false;
 }
@@ -594,6 +654,11 @@ let gridRenderDeferred = false;
 function gridIsHidden() { return !!editingId && MQ_FULLSCREEN_EDITOR.matches; }
 
 function render() {
+  // A label view whose label has gone — deleted on another device and received
+  // by a sync — would otherwise sit there with no heading and no notes, with no
+  // obvious way back. Locally deleteLabel already redirects; this covers the
+  // remote case, which it cannot see.
+  if (VIEW.type === 'label' && !findLabel(VIEW.labelId)) { setView({ type: 'notes' }); return; }
   // The sidebar label list is part of rendering DATA, so it belongs here
   // rather than at each call site. It used to be the caller's job, and
   // pullFromServer — which replaces DATA wholesale on every sync — never did
@@ -616,7 +681,7 @@ function render() {
     others = list.filter((n) => !n.pinned);
   }
 
-  const label = VIEW.type === 'label' ? (DATA.labels.find((l) => l.id === VIEW.labelId) || {}).name : null;
+  const label = VIEW.type === 'label' ? (findLabel(VIEW.labelId) || {}).name : null;
   if (!SEARCH.trim()) {
     if (VIEW.type === 'archive') { viewHeading.textContent = 'Archive'; viewHeading.style.display = 'block'; }
     else if (VIEW.type === 'trash') { viewHeading.textContent = 'Trash'; viewHeading.style.display = 'block'; }
@@ -732,7 +797,7 @@ function renderNoteCard(n, ctx) {
 
   if (n.labels && n.labels.length) {
     inner += '<div class="note-labels">' + n.labels.map((id) => {
-      const l = DATA.labels.find((x) => x.id === id);
+      const l = findLabel(id);
       return l ? `<span class="note-label-chip">${escapeHtml(l.name)}</span>` : '';
     }).join('') + '</div>';
   }
@@ -954,7 +1019,7 @@ function openLabelMenu(anchor, labelId) {
 function renderSidebarLabels() {
   const list = document.getElementById('labelList');
   list.innerHTML = '';
-  DATA.labels.slice().sort((a, b) => a.name.localeCompare(b.name)).forEach((l) => {
+  activeLabels().sort((a, b) => a.name.localeCompare(b.name)).forEach((l) => {
     // The row is a wrapper, not a button: the options button cannot be nested
     // inside the label button (invalid, and the clicks fight each other), so it
     // sits alongside and is positioned over the row's right edge in CSS.
@@ -1019,7 +1084,7 @@ const composerArchiveBtn = document.getElementById('composerArchiveBtn');
 // is most of the reason to be in a label view in the first place.
 function currentViewLabels() {
   if (VIEW.type !== 'label' || !VIEW.labelId) return [];
-  return DATA.labels.some((l) => l.id === VIEW.labelId) ? [VIEW.labelId] : [];
+  return findLabel(VIEW.labelId) ? [VIEW.labelId] : [];
 }
 
 function resetComposer() {
@@ -1046,7 +1111,7 @@ composerChecklist.insertAdjacentElement('afterend', composerLabels);
 
 function renderComposerLabels() {
   composerLabels.innerHTML = draft.labels.map((id) => {
-    const l = DATA.labels.find((x) => x.id === id);
+    const l = findLabel(id);
     if (!l) return '';
     return `<span class="editor-label-chip" data-id="${id}">${escapeHtml(l.name)}<button data-remove="${id}" title="Remove label"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button></span>`;
   }).join('');
@@ -1579,7 +1644,7 @@ bindTap(addChecklistItemBtn, () => {
 
 function renderEditorLabels(n) {
   editorLabels.innerHTML = (n.labels || []).map((id) => {
-    const l = DATA.labels.find((x) => x.id === id);
+    const l = findLabel(id);
     if (!l) return '';
     return `<span class="editor-label-chip" data-id="${id}">${escapeHtml(l.name)}<button data-remove="${id}"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button></span>`;
   }).join('');
@@ -1766,7 +1831,7 @@ function toggleLabelOnTarget(labelId) {
 }
 function renderLabelPopoverList() {
   const current = currentLabelSet();
-  labelPopoverList.innerHTML = DATA.labels.map((l) => {
+  labelPopoverList.innerHTML = activeLabels().map((l) => {
     const checked = current.includes(l.id);
     return `<button type="button" class="label-popover-row ${checked ? 'checked' : ''}" data-id="${l.id}" role="checkbox" aria-checked="${checked ? 'true' : 'false'}"><span class="chk"></span><span>${escapeHtml(l.name)}</span></button>`;
   }).join('') || '<div style="padding:10px;color:var(--text-dim);font-size:13px;">No labels yet</div>';
