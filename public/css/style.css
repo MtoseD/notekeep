@@ -121,9 +121,11 @@ button{ font-family:inherit; }
   flex:none;
   transition:background-color var(--fast) var(--ease), color var(--fast) var(--ease), opacity var(--fast) var(--ease);
 }
-.icon-btn:hover{ background:var(--surface-2); }
+@media (hover: hover){
+  .icon-btn:hover{ background:var(--surface-2); }
+  .icon-btn:disabled:hover{ background:transparent; }
+}
 .icon-btn:disabled{ opacity:.3; cursor:default; }
-.icon-btn:disabled:hover{ background:transparent; }
 .icon-btn.small{ width:32px; height:32px; }
 .icon-btn.tiny{ width:26px; height:26px; }
 .icon-btn.tiny svg{ width:15px; height:15px; }
@@ -171,7 +173,7 @@ button{ font-family:inherit; }
   font-size:14.5px; text-align:left;
   transition:background-color var(--fast) var(--ease);
 }
-.nav-item:hover{ background:var(--surface-2); }
+@media (hover: hover){ .nav-item:hover{ background:var(--surface-2); } }
 .nav-item.active{ background:var(--c-sand); color:#2B2A28; font-weight:600; }
 html[data-theme="dark"] .nav-item.active{ background:var(--surface-2); color:var(--accent-2); }
 .nav-item svg{ flex:none; }
@@ -211,14 +213,16 @@ html[data-theme="dark"] .nav-item.active{ background:var(--surface-2); color:var
   position:absolute; right:10px; top:50%; transform:translateY(-50%);
   color:var(--text-dim); opacity:0; transition:opacity .12s;
 }
-.label-row:hover .label-menu-btn{ opacity:1; }
-.label-menu-btn:hover{ color:var(--text); }
+@media (hover: hover){
+  .label-row:hover .label-menu-btn{ opacity:1; }
+  .label-menu-btn:hover{ color:var(--text); }
+}
 /* No hover on touch, so it has to be permanently visible there — this is the
    only way to rename or delete a label on a phone. */
 @media (pointer: coarse), (max-width: 880px){
   .label-menu-btn{ opacity:1; }
 }
-.label-item:hover{ background:var(--surface-2); }
+@media (hover: hover){ .label-item:hover{ background:var(--surface-2); } }
 .label-item.active{ background:var(--c-sand); font-weight:600; }
 html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:var(--accent-2); }
 .label-item svg{ flex:none; color:var(--text-dim); }
@@ -252,7 +256,7 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
   border:none; background:transparent; color:var(--text); font-weight:600;
   font-size:14px; padding:8px 16px; border-radius:8px; cursor:pointer;
 }
-.text-btn:hover{ background:var(--surface-2); }
+@media (hover: hover){ .text-btn:hover{ background:var(--surface-2); } }
 
 /* ---------- Grid / Masonry ---------- */
 .pinned-heading, .others-heading, .view-heading{
@@ -273,8 +277,10 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
   transition:background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .empty-trash-btn svg{ width:16px; height:16px; flex:none; }
-.empty-trash-btn:hover{ background:var(--danger); border-color:var(--danger); color:#fff; }
-.empty-trash-btn:hover .empty-trash-count{ background:rgba(255,255,255,.22); color:#fff; }
+@media (hover: hover){
+  .empty-trash-btn:hover{ background:var(--danger); border-color:var(--danger); color:#fff; }
+  .empty-trash-btn:hover .empty-trash-count{ background:rgba(255,255,255,.22); color:#fff; }
+}
 /* The count as a quiet pill, so the button reads as one thing rather than a
    label with a number bolted onto it. */
 .empty-trash-count{
@@ -304,7 +310,7 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
   min-height:60px;
   transition:box-shadow var(--med) var(--ease), background-color var(--med) var(--ease), transform var(--fast) var(--ease);
 }
-.note-card:hover{ box-shadow:var(--shadow-lift); }
+@media (hover: hover){ .note-card:hover{ box-shadow:var(--shadow-lift); } }
 .note-card:active{ transform:scale(.995); }
 .note-card.sortable-ghost{ opacity:.35; }
 .note-card.sortable-drag{ box-shadow:var(--shadow-lift); cursor:grabbing; }
@@ -314,10 +320,29 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
   width:32px; height:32px; border-radius:50%; border:none; background:transparent;
   display:flex; align-items:center; justify-content:center; color:var(--text-dim); cursor:pointer;
 }
-.note-card:hover .note-pin-btn, .note-pin-btn.pinned{ opacity:1; }
+/* Split deliberately. This rule used to read
+     .note-card:hover .note-pin-btn, .note-pin-btn.pinned { opacity:1 }
+   and the hover half is the only thing that ever revealed the control on a
+   card that was not already pinned — so on a phone, which has no hover, the
+   star simply was not there. An unpinned note could not be pinned from its
+   card at all, while a pinned one showed its star and could be unpinned,
+   making the button look like it only ever unpinned. The .pinned half has to
+   stay outside the hover query for that reason. */
+.note-pin-btn.pinned{ opacity:1; }
 .note-pin-btn.pinned{ color:var(--accent); }
 .note-pin-btn svg{ width:17px; height:17px; }
-.note-pin-btn:hover{ background:rgba(0,0,0,.06); }
+@media (hover: hover){
+  .note-card:hover .note-pin-btn{ opacity:1; }
+  .note-pin-btn:hover{ background:rgba(0,0,0,.06); }
+}
+/* Same answer the label menu and the checklist's remove button already got:
+   no hover on touch, so it has to be permanently visible there. Quiet at .55
+   so the card still reads as the note rather than as its controls, and left at
+   32px on purpose — a 44px target here would reach into the title text, where
+   the tap belongs to opening the note. */
+@media (pointer: coarse), (max-width: 880px){
+  .note-pin-btn{ opacity:.55; }
+}
 
 /* Card anatomy: every part is flex:none. Truncation is done purely by the
    preview's own line-clamp/max-height, never by flex shrinking — a shrinkable
@@ -389,7 +414,7 @@ html[data-theme="dark"] .label-item.active{ background:var(--surface-2); color:v
 .note-checklist-more, .note-card .note-checklist li.checked span{ color:var(--text); opacity:.8; }
 
 .note-footer{ display:flex; align-items:center; opacity:0; transition:opacity .12s; margin-top:auto; padding-top:6px; height:32px; flex:none; }
-.note-card:hover .note-footer{ opacity:1; }
+@media (hover: hover){ .note-card:hover .note-footer{ opacity:1; } }
 .note-footer .icon-btn{ width:32px; height:32px; }
 /* The trash footer is the only way to restore or permanently delete on a phone,
    and its two buttons were 32px and touching each other. */
@@ -531,7 +556,7 @@ html.drawer-open, body.drawer-open{ overflow:hidden; }
   color:var(--text-dim); cursor:pointer; flex:none; display:flex; align-items:center; justify-content:center;
   margin-right:-8px;   /* grows the target without widening the row */
 }
-.editor-checklist-row:hover .row-remove{ opacity:1; }
+@media (hover: hover){ .editor-checklist-row:hover .row-remove{ opacity:1; } }
 /* No hover on a phone, so it has to be permanently visible there — otherwise
    removing a line is simply unavailable. It is also the one control sitting at
    the thumb edge of the row, so it must be a real target, not a 26px dot. */
@@ -548,7 +573,7 @@ html.drawer-open, body.drawer-open{ overflow:hidden; }
   color:var(--text-dim); font-size:13px; text-align:left; cursor:pointer;
   transition:color var(--fast) var(--ease);
 }
-.checklist-done-header:hover{ color:var(--text); }
+@media (hover: hover){ .checklist-done-header:hover{ color:var(--text); } }
 .checklist-done-header svg{
   width:15px; height:15px; flex:none;
   transition:transform var(--fast) var(--ease);
@@ -612,7 +637,7 @@ html.drawer-open, body.drawer-open{ overflow:hidden; }
   display:block; width:100%; text-align:left; padding:10px 12px; border-radius:6px;
   border:none; background:transparent; color:var(--text); font-size:14px; cursor:pointer;
 }
-.popover-item:hover{ background:var(--surface-2); }
+@media (hover: hover){ .popover-item:hover{ background:var(--surface-2); } }
 .color-grid{ display:grid; grid-template-columns:repeat(6, 1fr); gap:8px; padding:4px; }
 .color-swatch{
   width:30px; height:30px; border-radius:50%; border:1.5px solid var(--border); cursor:pointer;
@@ -623,7 +648,7 @@ html.drawer-open, body.drawer-open{ overflow:hidden; }
 
 .label-popover-list{ max-height:240px; overflow-y:auto; }
 .label-popover-row{ display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:6px; cursor:pointer; font-size:14px; }
-.label-popover-row:hover{ background:var(--surface-2); }
+@media (hover: hover){ .label-popover-row:hover{ background:var(--surface-2); } }
 .label-popover-row .chk{ width:18px; height:18px; border-radius:4px; border:1.6px solid var(--text-dim); flex:none; }
 .label-popover-row.checked .chk{ background:var(--accent); border-color:var(--accent); }
 .label-popover-create{ display:flex; align-items:center; gap:6px; border-top:1px solid var(--border); margin-top:6px; padding:8px 6px 2px; }
@@ -643,10 +668,10 @@ html.drawer-open, body.drawer-open{ overflow:hidden; }
   color:var(--accent-2); font-family:inherit; font-size:14px; font-weight:700;
   padding:8px 12px; border-radius:6px; min-height:40px;
 }
-.toast-action:hover{ background:rgba(255,255,255,.12); }
+@media (hover: hover){ .toast-action:hover{ background:rgba(255,255,255,.12); } }
 .toast span{ min-width:0; }
 html[data-theme="dark"] .toast{ background:var(--surface-2); color:var(--text); }
-html[data-theme="dark"] .toast-action:hover{ background:rgba(255,255,255,.08); }
+@media (hover: hover){ html[data-theme="dark"] .toast-action:hover{ background:rgba(255,255,255,.08); } }
 
 .trash-hint{
   margin:-8px 0 20px; color:var(--text-dim); font-size:13px; line-height:1.5;
@@ -683,6 +708,71 @@ html[data-theme="dark"] .toast-action:hover{ background:rgba(255,255,255,.08); }
   }
   .editor-title{ padding-top:calc(18px + env(safe-area-inset-top)); }
   .editor-footer{ padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
+}
+
+/* ---------- Touch feel ----------
+   Four things iOS Safari does to a web page by default that an app should not
+   do, none of them switched off except touch-action on a single checkbox.
+
+   1. It waits roughly 300ms after every tap in case a second one follows and
+      means "zoom". touch-action:manipulation declines double-tap zoom for a
+      control, so its tap lands at once. Pinch zoom is untouched, which it has
+      to be for the same reason the block below refuses maximum-scale=1. Listed
+      per control rather than set on :root so it cannot interfere with
+      double-tap word selection inside a text field.
+
+   2. It flashes a grey box over whatever was tapped. The app draws its own
+      pressed states, so the flash is a second and worse answer to the same
+      question. The property is inherited, hence :root.
+
+   3. :hover sticks after a tap until something else is tapped, because there
+      is no pointer to leave. Every hover rule in this file is now inside
+      (hover: hover) for that reason — a tapped card kept its lifted shadow and
+      a tapped icon kept its grey circle, which is most of what made this read
+      as a web page rather than an app. Controls that hover used to REVEAL get
+      a (pointer: coarse) rule instead; see .note-pin-btn, .label-menu-btn and
+      .row-remove.
+
+   4. It offers the selection magnifier and the copy/define callout on a long
+      press. A long press on a note card is how you pick it up to reorder it
+      (delay:200 in setupSortable), so the gestures were fighting each other:
+      the card lifted while iOS offered to select its text. Suppressed on the
+      card and the drag handle only — selection stays everywhere it is useful,
+      above all in the editor's own fields. */
+:root{ -webkit-tap-highlight-color:transparent; }
+
+button,
+.note-card,
+.nav-item,
+.label-item,
+.label-popover-row,
+.popover-item,
+.color-swatch,
+.checklist-done-header{ touch-action:manipulation; }
+
+.note-card,
+.editor-checklist-row .row-drag{
+  -webkit-touch-callout:none;
+  -webkit-user-select:none;
+  user-select:none;
+}
+
+/* Taking the grey flash away takes with it the only press feedback most of
+   these had, so give it back deliberately — and only where there is no hover
+   to do the job, since a pressed look left behind after a mouse click is worse
+   than none. */
+@media (hover: none){
+  .icon-btn:active,
+  .label-menu-btn:active,
+  .note-pin-btn:active,
+  .color-swatch:active,
+  .add-item-btn:active,
+  .text-btn:active{ opacity:.55; }
+  .nav-item:active,
+  .label-item:active,
+  .label-popover-row:active,
+  .popover-item:active,
+  .checklist-done-header:active{ background:var(--surface-2); }
 }
 
 /* iOS zooms the page in whenever you focus a text field smaller than 16px, and
